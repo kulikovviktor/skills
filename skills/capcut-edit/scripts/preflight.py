@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Read local CapCut versions without launching apps, contacting servers or printing config secrets."""
+"""Check the local CapCut setup and the tools needed for the selected editing tasks."""
 import argparse
 import json
 import os
+import shutil
+from importlib import metadata, util
 from pathlib import Path
+import platform
 import plistlib
 import subprocess
 import sys
@@ -99,17 +102,61 @@ def inspect_package(directory):
     return result
 
 
+def command_version(name, flag="--version"):
+    path = shutil.which(name)
+    if not path:
+        return {"status": "missing"}
+    try:
+        check = subprocess.run([path, flag], capture_output=True, text=True, errors="replace", timeout=8)
+    except (OSError, subprocess.TimeoutExpired):
+        return {"status": "could_not_run", "path": path}
+    lines = (check.stdout or check.stderr).strip().splitlines()
+    return {"status": "ready" if check.returncode == 0 else "could_not_run", "path": path,
+            "version_line": lines[0][:180] if lines else ""}
+
+
+def python_package(module, distribution):
+    try:
+        if util.find_spec(module) is not None:
+            return {"status": "available_in_this_python", "version": metadata.version(distribution)}
+    except (ImportError, ValueError, metadata.PackageNotFoundError):
+        pass
+    return {"status": "missing"}
+
+
+def inspect_tools(profiles):
+    result = {"python": {"path": sys.executable, "version": sys.version.split()[0]},
+              "ffmpeg": command_version("ffmpeg", "-version"), "ffprobe": command_version("ffprobe", "-version")}
+    if "mcp" in profiles:
+        result.update(node=command_version("node"), git=command_version("git"))
+    if "frames" in profiles:
+        result["Pillow"] = python_package("PIL", "Pillow")
+    if "audio" in profiles:
+        result.update(numpy=python_package("numpy", "numpy"), scipy=python_package("scipy", "scipy"))
+    if "speech" in profiles:
+        engines = {"whisper-cli": command_version("whisper-cli", "--help"),
+                   "faster-whisper": python_package("faster_whisper", "faster-whisper"),
+                   "openai-whisper": python_package("whisper", "openai-whisper")}
+        if sys.platform == "darwin" and platform.machine().lower() in {"arm64", "aarch64"}:
+            engines["mlx-whisper"] = python_package("mlx_whisper", "mlx-whisper")
+        result["speech_engines"] = engines
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, help="macOS application bundle")
     parser.add_argument("--config", type=Path, help="Codex config.toml")
     parser.add_argument("--server-name", default="capcut", help="MCP entry in the Codex config")
     parser.add_argument("--mcp-dir", type=Path, help="Known local capcut-mcp package directory")
+    parser.add_argument("--with-tools", action="append", default=[], choices=("mcp", "frames", "audio", "speech"),
+                        help="Include task-specific helpers. Repeat for more than one profile.")
     args = parser.parse_args()
     default_dir = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
     config, checkout = inspect_config((args.config or default_dir / "config.toml").expanduser(), args.server_name)
     package = args.mcp_dir.expanduser() if args.mcp_dir else checkout
     result = {"capcut": inspect_app(args.app), "mcp_config": config, "local_package": inspect_package(package),
+              "media_tools": inspect_tools(args.with_tools),
               "live_mcp": "not_tested_here: call capcut_list_drafts in the active client"}
     print(json.dumps(result, indent=2, ensure_ascii=False))
 

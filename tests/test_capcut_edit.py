@@ -1,10 +1,13 @@
+import copy
 import json
+import os
 from pathlib import Path
 import plistlib
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "capcut-edit" / "scripts"
@@ -56,6 +59,56 @@ class CapCutEditCheck(unittest.TestCase):
         self.assertEqual(result["capcut"]["status"], "could_not_identify_at_checked_paths")
         self.assertEqual(result["capcut"]["installations"][0]["status"], "unreadable_metadata")
         self.assertEqual(result["mcp_config"]["status"], "config_unreadable")
+
+    def test_helpers_distinguish_missing_and_broken_tools(self):
+        broken = self.root / ("ffmpeg.cmd" if os.name == "nt" else "ffmpeg")
+        broken.write_text("@exit /b 1\n" if os.name == "nt" else "#!/bin/sh\nexit 1\n")
+        broken.chmod(0o755)
+        with patch.dict(os.environ, {"PATH": str(self.root)}):
+            report = self.cli("preflight.py", "--config", self.root / "unused", "--with-tools", "mcp")
+        tools = report["media_tools"]
+        self.assertEqual(tools["ffmpeg"]["status"], "could_not_run")
+        self.assertEqual(tools["ffprobe"]["status"], "missing")
+        self.assertEqual(tools["node"]["status"], "missing")
+        self.assertNotIn("speech_engines", tools)
+
+    def test_fixed_matte_detects_a_render_gap_keyframe_and_changed_width(self):
+        source = self.root / "black.mp4"
+        source.touch()
+        (self.root / "filmstrip").mkdir()
+        mask = {"id": "m1", "resource_type": "mirror", "path": "##_draftpath_placeholder_X_##/filmstrip",
+                "config": {"invert": True, "height": 0.5}}
+        second_mask = {**copy.deepcopy(mask), "id": "m2"}
+        stock = {"id": "v", "type": "video", "material_id": "7242541245686467845",
+                 "source_platform": 1, "path": str(source)}
+        first = {"material_id": "v", "speed": 0.1, "extra_material_refs": ["m1"],
+                 "target_timerange": {"start": 0, "duration": 2_000_000}}
+        second = {**first, "extra_material_refs": ["m2"], "target_timerange": {"start": 2_000_000, "duration": 500_000}}
+        draft = {"duration": 2_500_000, "tracks": [{"name": "Matte", "type": "video", "segments": [first, second]}],
+                 "materials": {"common_mask": [mask, second_mask], "videos": [stock]}}
+        file = self.root / "draft_info.json"
+        file.write_text(json.dumps(draft))
+        report = self.cli("inspect_matte.py", self.root, "--track", "Matte")
+        self.assertEqual((report["segments"], report["end_s"], report["issues"]), (2, 2.5, []))
+
+        draft["materials"]["videos"].append({"id": "flat", "type": "video", "path": str(source)})
+        first.update(material_id="flat", extra_material_refs=[])
+        second["target_timerange"]["start"] += 40_000
+        second["common_keyframes"] = [{"property_type": "KFTypeScaleX"}]
+        result = self.cli("inspect_matte.py", self.root, "--track", "Missing", success=False)
+        self.assertEqual(result.returncode, 2)
+        file.write_text(json.dumps(draft))
+        issues = self.cli("inspect_matte.py", self.root, "--track", "Matte", success=False)
+        self.assertEqual(issues.returncode, 1)
+        problems = " ".join(json.loads(issues.stdout)["issues"])
+        for expected in ("library video", "one native mask", "gap", "keyframes", "last frame"):
+            self.assertIn(expected, problems)
+
+        first.update(material_id="v", extra_material_refs=["m1"])
+        second_mask["config"]["height"] = 0.4
+        file.write_text(json.dumps(draft))
+        issues = self.cli("inspect_matte.py", self.root, "--track", "Matte", success=False)
+        self.assertIn("differs from the first masked segment", issues.stdout)
 
     def test_active_timeline_segment_boundaries_and_resource_links(self):
         timeline = self.root / "Timelines" / "live"
