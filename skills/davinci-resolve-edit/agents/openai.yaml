@@ -1,0 +1,4 @@
+interface:
+  display_name: "Монтаж в DaVinci Resolve"
+  short_description: "Сценарий, монтаж, цвет, звук и память проверенных приёмов"
+  default_prompt: "Используй $davinci-resolve-edit, чтобы смонтировать мой материал в DaVinci Resolve. Уточни открытые вопросы и учти наши проверенные приёмы."
