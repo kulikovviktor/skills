@@ -37,8 +37,22 @@ class ResolveLessonsTest(unittest.TestCase):
 
     def test_empty_reads_and_retire_do_not_create_storage(self):
         self.assertEqual(self.run_cli("list"), [])
+        self.assertEqual(self.run_cli("list", "--preference-prefix", "youtube-"), [])
         self.assertFalse(self.run_cli("retire", "technique", "unknown")["retired"])
         self.assertFalse(self.data.exists())
+
+    def test_scoped_read_returns_only_matching_active_preferences(self):
+        self.remember("preference", "youtube-intro", "Начать с вопроса")
+        self.remember("technique", "youtube-intro", "Проверить синхрон", "21.2.1.7")
+        self.remember("preference", "other-youtube-intro", "Другое назначение")
+        self.remember("preference", "youtube-old", "Старый вариант")
+        self.run_cli("retire", "preference", "youtube-old")
+        before = self.run_cli("list")
+        selected = self.run_cli("list", "--preference-prefix", "youtube-")
+        self.assertEqual([(r["key"], r["action"]) for r in selected],
+                         [("youtube-intro", "Начать с вопроса")])
+        self.assertEqual(self.run_cli("list"), before)
+        self.run_cli("list", "--preference-prefix", " ", success=False)
 
     def test_durable_update_and_version_check(self):
         self.remember("technique", "lav-sync", "Проверить синхрон", "21.2.1.7")

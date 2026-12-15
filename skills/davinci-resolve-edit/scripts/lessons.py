@@ -105,6 +105,8 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     listing = commands.add_parser("list", help="Прочитать активные записи")
     listing.add_argument("--version", type=nonempty, help="Полная версия из Resolve.GetVersionString()")
+    listing.add_argument("--preference-prefix", type=nonempty, metavar="PREFIX",
+                         help="Только предпочтения, ключи которых начинаются с PREFIX")
     saving = commands.add_parser("remember", help="Сохранить или уточнить проверенную запись")
     retiring = commands.add_parser("retire", help="Вывести устаревшую запись из употребления")
     for command in (saving, retiring):
@@ -118,6 +120,11 @@ def main():
     path = memory_path()
     if args.command == "list":
         result = list_lessons(path, args.version)
+        if args.preference_prefix:
+            result = [
+                row for row in result
+                if row["kind"] == "preference" and row["key"].startswith(args.preference_prefix)
+            ]
     elif args.command == "remember":
         if (args.kind == "technique") != bool(args.version):
             parser.error("--version нужна для технического приёма и не применяется к предпочтению")
