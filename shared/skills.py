@@ -1,4 +1,4 @@
-"""Discover repository skills and include the shared learning cycle in new skills."""
+"""Discover repository skills and prepare their learning instructions and user guides."""
 
 import argparse
 import json
@@ -48,6 +48,74 @@ def read_manifest(name):
     return text
 
 
+def readme_path(name):
+    path = manifest(name).with_name("README.md")
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError(f"{name} — нужен обычный файл README.md в папке скилла")
+    return path
+
+
+def guide_description(text):
+    # Reuse the generator's quoted string or a plain/folded description from an import.
+    header = text.partition("\n---")[0]
+    match = re.search(r"^description:[ \t]*(.*(?:\n[ \t]+.*)*)", header, re.M)
+    if match:
+        value = match[1].strip()
+        if value.startswith('"'):
+            try:
+                return json.loads(value)
+            except json.JSONDecodeError:
+                pass
+        elif value:
+            lines = value.splitlines()
+            if lines[0] in (">", ">-", "|", "|-"):
+                return " ".join(line.strip() for line in lines[1:])
+            return value
+    return "Назначение и возможности описаны в [SKILL.md](SKILL.md)."
+
+
+def ensure_readme(name, title, description):
+    path = readme_path(name)
+    if path.exists():
+        return
+    with path.open("x", encoding="utf-8") as out:
+        out.write(f"""# {title}
+
+{description}
+
+## Что подготовить
+
+Укажи цель, приложи нужные материалы и опиши ожидаемый результат.
+
+## Примеры запросов
+
+```text
+${name} Посмотри приложенные материалы. Предложи план работы и скажи,
+каких данных не хватает. Пока ничего не меняй.
+```
+
+```text
+${name} Выполни согласованный план. Проверь результат по моим требованиям
+и отдельно укажи, что осталось проверить.
+```
+
+[Подключение скилла](../../README.md#подключение) · [Инструкции для агента](SKILL.md) · [Самообучение](../../shared/learning.md)
+""")
+
+
+def check_readme(name):
+    path = readme_path(name)
+    if not path.exists():
+        raise ValueError(f"{name} — нет README.md. Создай заготовку через python3 shared/skills.py enable {name}")
+    text = path.read_text(encoding="utf-8-sig")
+    if not re.search(rf"\${re.escape(name)}[ \t]+\S", text):
+        raise ValueError(f"{name} — добавь в README.md пример запроса с ${name}")
+
+
+def has_learning_block(name, text):
+    return text.count(HEADING) == 1 and learning_block(name).rstrip() in text
+
+
 def catalog(*, check=False):
     found, errors = [], []
     if ROOT.is_symlink() or not ROOT.is_dir():
@@ -60,9 +128,11 @@ def catalog(*, check=False):
         name = folder.name
         try:
             text = read_manifest(name)
-            if check and (text.count(HEADING) != 1 or learning_block(name).rstrip() not in text):
+            if check and not has_learning_block(name, text):
                 raise ValueError(f"{name} — проверь блок обучения. Для подключения выполни "
                                  f"python3 shared/skills.py enable {name}")
+            if check:
+                check_readme(name)
         except (ValueError, OSError) as exc:
             errors.append(str(exc))
         else:
@@ -85,31 +155,33 @@ def create(name, description, title):
     path.parent.mkdir()
     with path.open("x", encoding="utf-8") as out:
         out.write(f"{header}# {title}\n\n{learning_block(name)}")
+    ensure_readme(name, title, description)
 
 
 def enable(name):
     text = read_manifest(name)
-    block = learning_block(name)
-    if text.count(HEADING) == 1 and block.rstrip() in text:
-        return
-    if HEADING in text:
+    if HEADING in text and not has_learning_block(name, text):
         raise ValueError(f"{name} — блок обучения уже изменён. Сверь его вручную перед заменой")
+    title = re.search(r"^#[ \t]+(.+)$", text, re.M)
+    ensure_readme(name, title[1] if title else name, guide_description(text))
+    if HEADING in text:
+        return
     path = manifest(name)
     newline = "\r\n" if b"\r\n" in path.read_bytes() else "\n"
     with path.open("a", encoding="utf-8", newline=newline) as out:
-        out.write(("\n" if text.endswith("\n") else "\n\n") + block)
+        out.write(("\n" if text.endswith("\n") else "\n\n") + learning_block(name))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("list", help="Имена скиллов, доступных общей памяти")
-    commands.add_parser("check", help="Проверить подключение без изменения файлов")
-    new = commands.add_parser("new", help="Создать основу скилла с самообучением")
+    commands.add_parser("check", help="Проверить самообучение и README без изменения файлов")
+    new = commands.add_parser("new", help="Создать основу скилла с самообучением и README")
     new.add_argument("name")
     new.add_argument("--description", required=True)
     new.add_argument("--title")
-    commands.add_parser("enable", help="Добавить блок обучения в готовый скилл").add_argument("name")
+    commands.add_parser("enable", help="Добавить недостающие блок обучения и README").add_argument("name")
     args = parser.parse_args()
     if args.command == "new":
         create(args.name, args.description, args.title)

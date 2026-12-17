@@ -51,6 +51,55 @@ class SkillCatalogTest(unittest.TestCase):
         self.assertTrue(names)
         self.assertEqual(names, self.cli("skills.py", "list", root=REPO))
 
+    def test_new_skill_has_a_user_guide_and_check_detects_missing_or_wrong_examples(self):
+        skill = self.new("report-editor")
+        readme = skill.with_name("README.md")
+        text = readme.read_text(encoding="utf-8")
+        self.assertIn("# Документы", text)
+        self.assertIn('включая поле "Итого"', text)
+        self.assertGreaterEqual(text.count("$report-editor "), 2)
+        self.assertIn("(SKILL.md)", text)
+        for invalid in ("", "# Отчёт\n", "$report-editor-extra Проверь отчёт"):
+            readme.write_text(invalid, encoding="utf-8")
+            self.assertIn("README.md", self.cli("skills.py", "check", fail=True))
+            self.assertEqual(readme.read_text(encoding="utf-8"), invalid)
+        readme.unlink()
+        self.assertIn("enable report-editor", self.cli("skills.py", "check", fail=True))
+        self.assertEqual(self.cli("skills.py", "list"), ["report-editor"])
+        self.assertFalse(readme.exists())
+        before = skill.read_bytes()
+        self.cli("skills.py", "enable", "report-editor")
+        self.assertEqual(self.cli("skills.py", "check"), ["report-editor"])
+        self.assertEqual(skill.read_bytes(), before)
+        self.assertEqual(readme.read_text(encoding="utf-8"), text)
+
+    def test_enabling_import_preserves_handwritten_readme(self):
+        folder = self.skills / "report-editor"
+        folder.mkdir()
+        (folder / "SKILL.md").write_text("---\nname: report-editor\ndescription: Check\n---\n")
+        guide = folder / "README.md"
+        original = "# Проверка таблиц\r\n\r\n$report-editor Сверь суммы по столбцам.".encode()
+        guide.write_bytes(original)
+        self.cli("skills.py", "enable", folder.name)
+        self.cli("skills.py", "enable", folder.name)
+        self.assertEqual(guide.read_bytes(), original)
+        self.assertEqual(self.cli("skills.py", "check"), [folder.name])
+
+    def test_linked_readme_is_rejected_without_changing_the_skill_or_target(self):
+        skill = self.new("local-doc")
+        guide = skill.with_name("README.md")
+        outside = self.root.parent / "outside.md"
+        guide.rename(outside)
+        try:
+            guide.symlink_to(outside)
+        except OSError as error:
+            self.skipTest(str(error))
+        before = skill.read_bytes(), outside.read_bytes()
+        self.assertIn("README.md", self.cli("skills.py", "enable", "local-doc", fail=True))
+        self.assertIn("README.md", self.cli("skills.py", "check", fail=True))
+        self.assertEqual((skill.read_bytes(), outside.read_bytes()), before)
+        self.assertTrue(guide.is_symlink())
+
     def test_new_unversioned_skill_learns_and_participates_without_registry_edits(self):
         self.assertEqual(self.cli("skills.py", "list"), [])
         name = "document-proof"
@@ -93,6 +142,9 @@ class SkillCatalogTest(unittest.TestCase):
         self.assertEqual(entry.read_bytes(), source)
         self.cli("skills.py", "enable", folder.name)
         connected = entry.read_bytes()
+        guide = (folder / "README.md").read_text(encoding="utf-8")
+        self.assertIn("$note-editor ", guide)
+        self.assertIn("Правит заметки", guide)
         self.assertTrue(connected.startswith(source))
         self.assertNotIn(b"\n", connected.replace(b"\r\n", b""))
         self.assertEqual(self.cli("skills.py", "check"), [folder.name])

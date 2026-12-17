@@ -1,11 +1,13 @@
 # Личные скиллы для Codex
 
+Выбери скилл в таблице. В его README есть примеры запросов для копирования, список нужных материалов и описание результата. Если это первая установка, начни с [подключения](#подключение).
+
 | Скилл | Когда использовать |
 | --- | --- |
-| [davinci-resolve-edit](skills/davinci-resolve-edit/SKILL.md) | Сценарий, отбор историй, монтаж в DaVinci Resolve, цвет, Fairlight, Fusion, проверка 4K и заданий Deliver. |
-| [capcut-edit](skills/capcut-edit/SKILL.md) | Проверка редактора и MCP, монтаж из оригиналов, редактируемый цвет, звук и каше. [Примеры приёмов через MCP](skills/capcut-edit/references/montage-mcp.md). |
-| [youtube-metadata](skills/youtube-metadata/SKILL.md) | Названия, описания, главы, теги и обложки для выпусков и серий Shorts. [Выбор правок по аналитике](skills/youtube-metadata/references/analytics.md). |
-| [youtube-publish](skills/youtube-publish/SKILL.md) | Проверка черновиков и расписания, подбор дат, по поручению автора загрузка, оформление в Studio, плейлисты, связи и отложенные публикации. |
+| [davinci-resolve-edit](skills/davinci-resolve-edit/README.md) | Сценарий, отбор историй, монтаж в DaVinci Resolve, цвет, Fairlight, Fusion, проверка 4K и заданий Deliver. |
+| [capcut-edit](skills/capcut-edit/README.md) | Проверка редактора и MCP, монтаж из оригиналов, редактируемый цвет, звук и каше. [Примеры приёмов через MCP](skills/capcut-edit/references/montage-mcp.md). |
+| [youtube-metadata](skills/youtube-metadata/README.md) | Названия, описания, главы, теги и обложки для выпусков и серий Shorts. [Выбор правок по аналитике](skills/youtube-metadata/references/analytics.md). |
+| [youtube-publish](skills/youtube-publish/README.md) | Проверка черновиков и расписания, подбор дат, по поручению автора загрузка, оформление в Studio, плейлисты, связи и отложенные публикации. |
 
 ## Как создать скилл с самообучением
 
@@ -17,7 +19,12 @@
 python3 shared/skills.py new document-proof --title "Проверка документа" --description "Сверяет суммы и ссылки на разделы в отчёте перед отправкой."
 ```
 
-Заполни предметные инструкции в `skills/document-proof/SKILL.md` перед готовым разделом «Память и самообучение». Если файл уже создан другим способом, выполни `python3 shared/skills.py enable document-proof`. Команда добавляет общий раздел один раз и сохраняет исходный текст. Для проверки и просмотра каталога выполни следующие команды.
+Команда создаёт два файла в `skills/document-proof/`.
+
+- В `SKILL.md` добавь инструкции для агента перед разделом «Память и самообучение».
+- В `README.md` объясни, когда пригодится скилл, что ему передать и что получишь в ответ. Замени общие примеры на запросы по теме, например «$document-proof Сверь итоговую сумму в отчёте с таблицей расходов и перечисли расхождения по строкам». Добавь ссылку на README в таблицу выше.
+
+Для импортированного скилла выполни `python3 shared/skills.py enable document-proof`. Команда добавляет недостающий раздел обучения и создаёт заготовку README, если файла ещё нет. Существующий README сохраняется. Проверка `check` найдёт отсутствующий файл или пропущенный пример с именем скилла.
 
 ```sh
 python3 shared/skills.py check
