@@ -139,6 +139,111 @@ class LocalStoreTest(unittest.TestCase):
         self.assertEqual(sum(r["recorded"] for r in outcomes), 3)
         self.assertEqual(self.lessons("list")[0]["successes"], 3)
 
+    def test_automatic_cross_skill_batch_is_private_and_claimed_only_once(self):
+        self.assertFalse(self.lessons("suggest", skill=None)["ready"])
+        self.assertFalse(self.data.exists())
+        self.assertNotIn("update_proposal", self.save())
+        self.assertNotIn("update_proposal", self.save(skill="capcut-edit"))
+        self.lessons("remember", "preference", "youtube-private", "--when", "Личное",
+                     "--do", "Не передавать", "--evidence", "Просьба", skill="youtube-metadata")
+        self.assertFalse(self.lessons("suggest", skill=None)["ready"])
+        event = self.save(skill="youtube-publish")["update_proposal"]
+        self.assertEqual({i["skill"] for i in event["items"]}, {SKILL, "capcut-edit", "youtube-publish"})
+        for secret in ("Личное", "youtube-private", "Смена ракурса", "Сравнить кадры", "Просмотрено"):
+            self.assertNotIn(secret, str(event))
+        self.assertEqual(event, self.lessons("suggest", skill=None))
+        self.assertFalse((self.data / "codex" / "skill-updates").exists())
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda _: self.lessons(
+                "suggest", "--claim", event["token"], skill=None), range(4)))
+        self.assertEqual(sum(r["claimed"] for r in results), 1)
+        self.assertNotIn("update_proposal", self.save())
+        self.assertNotIn("update_proposal", self.save(skill="youtube-metadata"))
+        self.assertFalse(self.lessons("suggest", skill=None)["ready"])
+        self.assertEqual(len(self.lessons("audit", skill=None)["review_for_skill"]), 4)
+
+    def test_single_reliable_technique_and_later_distinct_failure_signal(self):
+        self.save()
+        self.assertNotIn("update_proposal", self.record("a"))
+        self.assertNotIn("update_proposal", self.record("a"))
+        self.assertNotIn("update_proposal", self.record("b"))
+        proposal = self.record("c")["update_proposal"]
+        self.assertEqual(proposal["items"][0]["successes"], 3)
+        self.assertEqual(proposal["items"][0]["reason"], "add_rule")
+        self.assertTrue(self.lessons("suggest", "--claim", proposal["token"])["claimed"])
+        self.assertNotIn("update_proposal", self.record("d"))
+        self.assertNotIn("update_proposal", self.record("e", "issue"))
+        problem = self.record("f", "issue")["update_proposal"]
+        self.assertEqual(problem["items"][0]["reason"], "check_rule")
+        self.assertTrue(self.lessons("suggest", "--claim", problem["token"])["claimed"])
+        self.assertNotIn("update_proposal", self.record("g", "issue"))
+        self.save(action="Уточнение")
+        self.assertFalse(self.lessons("suggest")["ready"])
+        for name in ("a", "b", "c"):
+            event = self.record(name, revision="2")
+        self.assertEqual(event["update_proposal"]["items"][0]["revision"], 2)
+
+    def test_integration_resets_issue_threshold_but_preserves_full_audit(self):
+        self.save()
+        self.record("old", "issue")
+        self.promote()
+        self.assertNotIn("update_proposal", self.record("first", "issue"))
+        self.assertNotIn("update_proposal", self.record("first", "issue"))
+        self.assertEqual(len(self.lessons("audit")["repeated_issues"]), 1)
+        problem = self.record("second", "issue")["update_proposal"]
+        self.assertEqual(problem["items"][0]["issues"], 2)
+        self.assertEqual(problem["items"][0]["reason"], "check_rule")
+        self.lessons("retire", "technique", "clip")
+        self.assertFalse(self.lessons("suggest", "--claim", problem["token"])["claimed"])
+
+    def test_early_notice_does_not_spend_an_unrelated_lesson(self):
+        self.save()
+        self.save(skill="capcut-edit")
+        for case in ("first", "second", "third"):
+            self.record(case)
+        first = self.lessons("suggest")
+        self.assertEqual([r["skill"] for r in first["items"]], [SKILL])
+        self.assertTrue(self.lessons("suggest", "--claim", first["token"])["claimed"])
+        self.assertNotIn("update_proposal", self.save(skill="youtube-metadata"))
+        pending = self.save(skill="youtube-publish")["update_proposal"]
+        self.assertEqual({r["skill"] for r in pending["items"]},
+                         {"capcut-edit", "youtube-metadata", "youtube-publish"})
+
+    def test_preferences_do_not_trigger_a_repository_suggestion_even_on_repeated_failures(self):
+        self.lessons("remember", "preference", "youtube-tone", "--when", "Тон",
+                     "--do", "Сохранять юмор", "--evidence", "Просьба")
+        for index, result in enumerate(["success"] * 3 + ["issue"] * 2):
+            output = self.lessons("record", "preference", "youtube-tone", "--revision", "1",
+                                  "--case", f"trial-{index}", "--result", result,
+                                  "--evidence", "Проверка")
+            self.assertNotIn("update_proposal", output)
+        self.assertFalse(self.lessons("suggest")["ready"])
+
+    def test_conflicts_and_unreliable_rules_do_not_inflate_batch_or_consume_newer_items(self):
+        self.save()
+        self.save(key="other", action="Обратное действие")
+        self.save(skill="youtube-publish")
+        self.save(skill="youtube-metadata")
+        self.assertFalse(self.lessons("suggest")["ready"])
+        before = self.lessons("retire", "technique", "other")["update_proposal"]
+        self.record("failure", "issue")
+        self.assertFalse(self.lessons("suggest")["ready"])
+        latest = self.save(skill="capcut-edit")["update_proposal"]
+        self.assertNotEqual(before["token"], latest["token"])
+        self.assertFalse(self.lessons("suggest", "--claim", before["token"])["claimed"])
+        self.assertTrue(self.lessons("suggest", "--claim", latest["token"])["claimed"])
+        self.assertFalse(self.lessons("suggest")["ready"])
+
+    def test_unavailable_sibling_does_not_undo_or_hide_successful_write(self):
+        sibling = self.data / "codex" / "youtube-publish" / "lessons.sqlite3"
+        sibling.parent.mkdir(parents=True)
+        sibling.write_bytes(b"corrupt")
+        saved = self.save()
+        self.assertIn("suggestion_error", saved)
+        self.assertEqual(self.lessons("list")[0]["key"], "clip")
+        self.assertEqual(sibling.read_bytes(), b"corrupt")
+        self.lessons("suggest", error=True)
+
     def test_music_history_normalization_identity_and_concurrent_use(self):
         def track(command, *args, artist="Musician", title="Ещё раз", **kwargs):
             return self.cli("music.py", command, "--artist", artist, "--title", title, *args, **kwargs)

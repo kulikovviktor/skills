@@ -10,6 +10,7 @@ import sys
 import unicodedata
 
 from store import connect, database, exists
+from suggestions import suggest
 
 
 SKILLS = ("davinci-resolve-edit", "capcut-edit", "youtube-metadata", "youtube-publish")
@@ -140,16 +141,21 @@ def read(skill, version):
         if exists(db, "observations"):
             stats = {(s["kind"], s["key"], s["revision"]): s for s in db.execute("""
                 SELECT kind, key, revision, SUM(result='success') successes, SUM(result='issue') issues,
+                    SUM(result='issue' AND (integrated_at IS NULL OR observed_at > integrated_at))
+                        AS open_issues,
                     MAX(CASE WHEN result='success' THEN observed_at END) last_confirmed_at,
                     MAX(observed_at) last_observed_at
-                FROM observations GROUP BY kind, key, revision
+                FROM observations JOIN lessons USING (kind, key, revision)
+                GROUP BY kind, key, revision
             """)}
     for row in rows:
         for name in COLUMNS:
             row.setdefault(name, 1 if name == "revision" else None)
         usage = stats.get((row["kind"], row["key"], row["revision"]))
-        for key in ("successes", "issues", "last_confirmed_at", "last_observed_at"):
-            row[key] = usage[key] if usage else (0 if key in ("successes", "issues") else None)
+        for key in ("successes", "issues", "open_issues"):
+            row[key] = usage[key] if usage else 0
+        for key in ("last_confirmed_at", "last_observed_at"):
+            row[key] = usage[key] if usage else None
         row["skill"] = skill
         row["version"] = row["resolve_version"]
         row["needs_version_check"] = row["kind"] == "technique" and row["version"] != version
@@ -214,7 +220,17 @@ def audit(rows, since):
     return {**report, "advice": advice}
 
 
+def suggestion_snapshot():
+    rows = [r for skill in SKILLS for r in read(skill, None) if r["kind"] == "technique"]
+    conflicts = audit(rows, None)["possible_conflicts"]
+    return rows, {identity for group in conflicts for identity in group}
+
+
 def run(args, parser):
+    if args.command == "suggest":
+        if args.claim is not None and not re.fullmatch(r"[a-f0-9]{64}", args.claim):
+            parser.error("Нужен token из последней проверки suggest")
+        return suggest(suggestion_snapshot, args.claim)
     if args.command == "audit" or (args.command == "list" and args.preference_prefix):
         scopes = [args.skill] if args.skill else SKILLS
     elif not args.skill:
@@ -233,7 +249,17 @@ def run(args, parser):
         parser.error("--version нужна для технического приёма и не применяется к предпочтению")
     if args.command == "promote" and not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", args.commit):
         parser.error("Укажи полный хеш коммита с проверенной инструкцией")
-    return change(database(args.skill, "lessons.sqlite3"), args)
+    result = change(database(args.skill, "lessons.sqlite3"), args)
+    if args.kind == "technique" and (args.command == "remember" or result.get("recorded")
+                                     or result.get("retired")):
+        # Check only after COMMIT. A broken sibling store cannot undo a saved lesson.
+        try:
+            proposal = suggest(suggestion_snapshot)
+            if proposal["ready"]:
+                result["update_proposal"] = proposal
+        except (OSError, sqlite3.Error):
+            result["suggestion_error"] = "Не удалось проверить общую память. Повтори suggest."
+    return result
 
 
 def main():
@@ -245,6 +271,8 @@ def main():
     listing.add_argument("--preference-prefix", type=nonempty)
     report = commands.add_parser("audit", help="Проверить изменения и кандидатов на перенос")
     report.add_argument("--since", type=cutoff)
+    proposal = commands.add_parser("suggest", help="Проверить пороги обновления всех четырёх скиллов")
+    proposal.add_argument("--claim", metavar="TOKEN", help="Занять одно предложение для показа автору")
     saving = commands.add_parser("remember", help="Создать или уточнить запись")
     recording = commands.add_parser("record", help="Зафиксировать независимую проверку")
     retiring = commands.add_parser("retire", help="Вывести запись из употребления")
