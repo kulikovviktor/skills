@@ -1,7 +1,8 @@
-"""Общая локальная память монтажа, оформления и публикаций."""
+"""Локальная память и общий аудит скиллов этого репозитория."""
 
 import argparse
 from datetime import datetime, timezone
+from functools import partial
 import json
 import os
 import re
@@ -9,11 +10,12 @@ import sqlite3
 import sys
 import unicodedata
 
+from skills import catalog
 from store import connect, database, exists
 from suggestions import suggest
 
 
-SKILLS = ("davinci-resolve-edit", "capcut-edit", "youtube-metadata", "youtube-publish")
+INDEPENDENT = "independent"
 KINDS = ("technique", "preference")
 COLUMNS = {
     "revision": "INTEGER NOT NULL DEFAULT 1",
@@ -158,12 +160,25 @@ def read(skill, version):
             row[key] = usage[key] if usage else None
         row["skill"] = skill
         row["version"] = row["resolve_version"]
-        row["needs_version_check"] = row["kind"] == "technique" and row["version"] != version
+        row["needs_version_check"] = (
+            row["kind"] == "technique" and row["version"] not in (INDEPENDENT, version)
+        )
     return rows
 
 
 def normalized(value):
     return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
+
+
+def audit_scope(row):
+    if row["kind"] == "preference":
+        key = row["key"]
+        if key.startswith("youtube-"):  # Original channel keys predate shared-<topic>-.
+            return "shared/youtube"
+        parts = key.split("-", 2)
+        if len(parts) == 3 and parts[0] == "shared":
+            return "shared/" + parts[1]
+    return row["skill"]
 
 
 def audit(rows, since):
@@ -177,8 +192,7 @@ def audit(rows, since):
         identity = "/".join((row["skill"], row["kind"], row["key"]))
         if row["active"]:
             # Always compare changes with older rules, even for an incremental audit.
-            shared = row["kind"] == "preference" and row["key"].startswith("youtube-")
-            scope = ("youtube" if shared else row["skill"], row["kind"], normalized(row["context"]))
+            scope = (audit_scope(row), row["kind"], normalized(row["context"]))
             groups.setdefault(scope, {})[identity] = normalized(row["action"])
         # A Git annotation isn't new evidence or a change to the lesson.
         newest = max(row[name] or "" for name in ("updated_at", "last_observed_at"))
@@ -220,19 +234,20 @@ def audit(rows, since):
     return {**report, "advice": advice}
 
 
-def suggestion_snapshot():
-    rows = [r for skill in SKILLS for r in read(skill, None) if r["kind"] == "technique"]
+def suggestion_snapshot(skills):
+    rows = [r for skill in skills for r in read(skill, None) if r["kind"] == "technique"]
     conflicts = audit(rows, None)["possible_conflicts"]
     return rows, {identity for group in conflicts for identity in group}
 
 
-def run(args, parser):
+def run(args, parser, skills):
+    snapshot = partial(suggestion_snapshot, skills)
     if args.command == "suggest":
         if args.claim is not None and not re.fullmatch(r"[a-f0-9]{64}", args.claim):
             parser.error("Нужен token из последней проверки suggest")
-        return suggest(suggestion_snapshot, args.claim)
+        return suggest(snapshot, args.claim)
     if args.command == "audit" or (args.command == "list" and args.preference_prefix):
-        scopes = [args.skill] if args.skill else SKILLS
+        scopes = [args.skill] if args.skill else skills
     elif not args.skill:
         parser.error("Укажи --skill перед командой")
     else:
@@ -246,7 +261,7 @@ def run(args, parser):
                     and r["key"].startswith(args.preference_prefix)]
         return records
     if args.command in ("remember", "record") and (args.kind == "technique") != bool(args.version):
-        parser.error("--version нужна для технического приёма и не применяется к предпочтению")
+        parser.error("Для приёма укажи --version или --independent. У предпочтений нет версии")
     if args.command == "promote" and not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", args.commit):
         parser.error("Укажи полный хеш коммита с проверенной инструкцией")
     result = change(database(args.skill, "lessons.sqlite3"), args)
@@ -254,7 +269,7 @@ def run(args, parser):
                                      or result.get("retired")):
         # Check only after COMMIT. A broken sibling store cannot undo a saved lesson.
         try:
-            proposal = suggest(suggestion_snapshot)
+            proposal = suggest(snapshot)
             if proposal["ready"]:
                 result["update_proposal"] = proposal
         except (OSError, sqlite3.Error):
@@ -263,15 +278,16 @@ def run(args, parser):
 
 
 def main():
+    skills = catalog()
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--skill", choices=SKILLS)
+    parser.add_argument("--skill", choices=skills)
     commands = parser.add_subparsers(dest="command", required=True)
     listing = commands.add_parser("list", help="Активные записи")
     listing.add_argument("--version", type=nonempty)
     listing.add_argument("--preference-prefix", type=nonempty)
     report = commands.add_parser("audit", help="Проверить изменения и кандидатов на перенос")
     report.add_argument("--since", type=cutoff)
-    proposal = commands.add_parser("suggest", help="Проверить пороги обновления всех четырёх скиллов")
+    proposal = commands.add_parser("suggest", help="Проверить пороги по всему каталогу скиллов")
     proposal.add_argument("--claim", metavar="TOKEN", help="Занять одно предложение для показа автору")
     saving = commands.add_parser("remember", help="Создать или уточнить запись")
     recording = commands.add_parser("record", help="Зафиксировать независимую проверку")
@@ -281,7 +297,10 @@ def main():
         command.add_argument("kind", choices=KINDS)
         command.add_argument("key", type=slug)
     for command in (saving, recording):
-        command.add_argument("--version", type=nonempty)
+        version = command.add_mutually_exclusive_group()
+        version.add_argument("--version", type=nonempty)
+        version.add_argument("--independent", dest="version", action="store_const", const=INDEPENDENT,
+                             help="Приём не зависит от версии приложения или инструмента")
         command.add_argument("--evidence", type=nonempty, required=True)
     saving.add_argument("--when", dest="context", type=nonempty, required=True)
     saving.add_argument("--do", dest="action", type=nonempty, required=True)
@@ -292,12 +311,16 @@ def main():
     promoting.add_argument("--commit", required=True)
     for command in (recording, promoting):
         command.add_argument("--revision", type=int, required=True)
-    print(json.dumps(run(parser.parse_args(), parser), ensure_ascii=False))
+    print(json.dumps(run(parser.parse_args(), parser, skills), ensure_ascii=False))
 
 
-if __name__ == "__main__":
+def cli(error_label="Память скиллов недоступна"):
     os.umask(0o077)
     try:
         main()
     except (OSError, sqlite3.Error, ValueError) as error:
-        sys.exit(f"Память монтажа недоступна: {error}")
+        sys.exit(f"{error_label}: {error}")
+
+
+if __name__ == "__main__":
+    cli()

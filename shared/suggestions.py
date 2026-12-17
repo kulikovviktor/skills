@@ -1,4 +1,4 @@
-"""One local suggestion per batch of verified lessons across all four skills."""
+"""One local suggestion per batch of verified lessons across the repository."""
 
 from hashlib import sha256
 import json
