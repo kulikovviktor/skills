@@ -1,4 +1,4 @@
 interface:
   display_name: "Монтаж в CapCut"
-  short_description: "Редактируемый монтаж, цвет, звук и проверка проекта"
+  short_description: "Монтаж, цвет, звук и память проверенных приёмов CapCut"
   default_prompt: "Используй $capcut-edit для монтажа в CapCut. Сохрани ручные правки и оставь цвет и звук редактируемыми."

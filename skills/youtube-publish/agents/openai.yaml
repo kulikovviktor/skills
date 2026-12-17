@@ -1,0 +1,4 @@
+interface:
+  display_name: "Публикации в YouTube Studio"
+  short_description: "Черновики, обложки, плейлисты и расписание YouTube"
+  default_prompt: "Используй $youtube-publish, чтобы проверить черновики и предложить даты для фильма и Shorts с учётом расписания канала."

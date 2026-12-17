@@ -1,4 +1,4 @@
 interface:
   display_name: "Оформление видео на YouTube"
-  short_description: "Названия, описания, главы, теги и обложки для видео и Shorts"
+  short_description: "Названия, описания, главы и обложки для выпусков и серий Shorts"
   default_prompt: "Используй $youtube-metadata, чтобы подготовить по моему материалу названия, описание, теги и обложку для YouTube."
